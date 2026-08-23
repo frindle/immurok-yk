@@ -1,0 +1,5 @@
+build/
+*.pem
+*.der
+*.o
+authorizationdb-backups/
