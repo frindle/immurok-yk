@@ -41,7 +41,7 @@ Penn's brief: consider the whole YubiKey, pick on security properties.
 
 | Applet | Verdict | Why |
 |---|---|---|
-| **PIV (slot 9a, ECCP256)** | **chosen** | Asymmetric: the host stores only a public key, so a compromised host can *verify* but never *forge*. Signs arbitrary 32-byte digests (GENERAL AUTHENTICATE = raw ECDSA over what you hand it) — an exact fit for the challenge contract. Touch policy is enforced **on-card**, set at key generation, immutable without regenerating the key. Slot F9 attestation proves at enrollment that the key was generated on-device and cannot exist anywhere else. Multi-host trust is just "give each host the public key." |
+| **PIV (slot 9c, ECCP256)** | **chosen** | Asymmetric: the host stores only a public key, so a compromised host can *verify* but never *forge*. Signs arbitrary 32-byte digests (GENERAL AUTHENTICATE = raw ECDSA over what you hand it) — an exact fit for the challenge contract. Touch policy is enforced **on-card**, set at key generation, immutable without regenerating the key. Slot F9 attestation proves at enrollment that the key was generated on-device and cannot exist anywhere else. Multi-host trust is just "give each host the public key." |
 | HMAC-SHA1 challenge-response (OTP slots) | rejected | Closest to immurok's original symmetric shape and much simpler — but every verifying host must hold the same secret the key holds, so any host that can verify can also forge, and host compromise clones the credential. Multi-host enrollment means replicating that secret further. Asymmetric strictly dominates here. |
 | OpenPGP smartcard | rejected | Can sign arbitrary data and supports touch, but offers no property PIV lacks, adds a GnuPG/ccid software stack, and has no attestation story for enrollment. |
 | FIDO2/WebAuthn | rejected (re-checked, see below) | An assertion is an rpId-bound ceremony over CTAP-structured data (authenticatorData ‖ SHA256(clientDataJSON)) — not arbitrary-message signing, so it cannot produce a signature over this (or Clamshell's existing) challenge format. |
@@ -112,8 +112,10 @@ With a YubiKey 5 plugged in:
 ```sh
 brew install ykman
 
-# one-time key setup: generate ECCP256 on-card in slot 9a, touch required for every signature
-ykman piv keys generate --algorithm ECCP256 --pin-policy once --touch-policy always 9a /tmp/piv-9a.pem
+# one-time key setup: generate ECCP256 on-card in slot 9c, touch required for every signature.
+# 9C, not 9A: slot 9A is reserved for macOS PIV login pairing (guided-piv-setup.sh hardcodes it).
+# Generating into a slot that already holds a key overwrites it irreversibly — run `ykman piv info` first.
+ykman piv keys generate --algorithm ECCP256 --pin-policy once --touch-policy always 9c /tmp/piv-9c.pem
 
 # build, entitle, and probe (swift run re-links and drops the signature — invoke .build/debug directly)
 swift build
@@ -139,8 +141,8 @@ contract, without any immurok code in the loop:
 ```sh
 .build/debug/immurok challenge --key-id my-yubikey --action t   # note the message hex
 python3 -c "import hashlib,sys;open('/tmp/d.bin','wb').write(hashlib.sha256(bytes.fromhex(sys.argv[1])).digest())" <MESSAGE_HEX>
-ykman piv keys export 9a /tmp/pub.pem   # or use the PEM from key generation
-yubico-piv-tool -a verify-pin -a sign -s 9a -A ECCP256 -H SHA256 -i /tmp/d.bin -o /tmp/sig.der   # if installed
+ykman piv keys export 9c /tmp/pub.pem   # or use the PEM from key generation
+yubico-piv-tool -a verify-pin -a sign -s 9c -A ECCP256 -H SHA256 -i /tmp/d.bin -o /tmp/sig.der   # if installed
 openssl dgst -sha256 -verify /tmp/pub.pem -signature /tmp/sig.der <(python3 -c "import sys;sys.stdout.buffer.write(bytes.fromhex('<MESSAGE_HEX>'))")
 ```
 
