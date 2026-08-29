@@ -23,6 +23,7 @@ struct Immurok {
             case "keygen": try await keygen(args)
             case "enroll": try await enroll(args)
             case "enroll-piv": try await enrollPIV(args)
+            case "attest": try await attest(args)
             case "challenge": try await challenge(args)
             case "sign": try await sign(args)
             case "verify": try await verify(args)
@@ -50,8 +51,14 @@ struct Immurok {
           immurok enroll     --key-id ID (--public-key HEX | --pem FILE) [--store DIR]
               Enroll an existing public key (e.g. exported with `ykman piv keys generate`).
           immurok enroll-piv [--key-id ID] [--slot 9a|9c (default 9c)] [--store DIR]
+                             [--require-attestation] [--attestation-root PEM|DER]
               Read the public key off a plugged-in YubiKey's PIV slot (attestation
               preferred) and enroll it. REQUIRES HARDWARE.
+              --require-attestation: verify the attestation chain and refuse to
+              enroll unless the key is attested with touch ALWAYS and a PIN.
+              Without --attestation-root the chain is anchored at the card's own
+              F9 intermediate, which is a self-consistency check only — supply
+              Yubico's PIV Root CA to actually prove genuine hardware.
           immurok challenge  --key-id ID --action STRING [--ttl SECONDS] [--store DIR]
               Issue a challenge for a pending action. Prints challenge id + message hex.
           immurok sign       (--challenge-id UUID | --message HEX) [--key-id ID] [--piv]
@@ -65,8 +72,12 @@ struct Immurok {
               enroll, challenge, sign, verify, then the negatives (replay,
               cross-action, wrong key, malformed, real expiry). Exit 0 iff every
               check passes. --piv signs on real hardware (expect 3 touches).
-          immurok piv-info
+          immurok piv-info   [--slot 9a|9c (default 9c)]
               Probe for a YubiKey and print the PIV public key. REQUIRES HARDWARE.
+          immurok attest     [--slot 9a|9c (default 9c)] [--attestation-root PEM|DER]
+              Print what the card attests about the slot key — serial, firmware,
+              and the PIN/touch policies it was GENERATED with — and check the
+              attestation chain. REQUIRES HARDWARE.
 
         PIV PIN: taken from $IMMUROK_PIV_PIN if set, else prompted without echo.
         Keychain pattern: IMMUROK_PIV_PIN=$(security find-generic-password -s immurok-piv-pin -w) immurok sign --piv ...
@@ -205,12 +216,108 @@ struct Immurok {
         let slot = try parseSlot(opts)
         let card = try await PIVCard.connect()
         defer { card.end() }
-        let pub = try await card.publicKey(slot: slot)
         let host = try loadHost(opts)
+
+        // Attestation is checked *before* the key is recorded, so a failed
+        // check cannot leave a half-trusted enrollment behind.
+        let attested = try await attestIfPossible(card: card, slot: slot, opts: opts)
+        let pub: Data
+        if let attested {
+            pub = attested.publicKey
+        } else {
+            pub = try await card.publicKey(slot: slot)
+        }
+
         try host.enroll(keyId: keyId, publicKey: pub)
         try saveHost(host, opts)
         print("enrolled '\(keyId)' from YubiKey PIV slot \(String(format: "%02X", slot))")
         print("public key (X9.63): \(hex(pub))")
+        if let attested {
+            print("attested: \(attested.summary)")
+        } else {
+            print("attestation: NOT CHECKED — pass --require-attestation to enforce it")
+        }
+    }
+
+    /// Runs attestation when asked to. Returns nil when the caller did not
+    /// ask, so enrollment stays possible for imported keys and for slots
+    /// whose firmware predates attestation.
+    static func attestIfPossible(
+        card: PIVCard,
+        slot: UInt8,
+        opts: Options
+    ) async throws -> PIVAttestation? {
+        guard opts.flags.contains("require-attestation") else { return nil }
+
+        let (leaf, intermediate) = try await card.attestationBundle(slot: slot)
+        let anchor: PIVAttestation.Anchor
+        if let rootPath = opts.values["attestation-root"] {
+            anchor = .pinnedRoot(try loadCertificateDER(atPath: rootPath))
+        } else {
+            fputs("""
+                warning: --require-attestation without --attestation-root anchors the chain at the \
+                F9 intermediate the card itself supplied. That is a self-consistency check, not \
+                proof of Yubico hardware — a hostile card can mint both certificates. Supply \
+                Yubico's PIV Root CA with --attestation-root to make this meaningful.
+
+                """, stderr)
+            anchor = .cardSuppliedIntermediate
+        }
+
+        try PIVAttestation.verifyChain(
+            attestationDER: leaf,
+            intermediateDER: intermediate,
+            anchor: anchor
+        )
+        let attestation = try PIVAttestation.parse(certificateDER: leaf)
+        try attestation.requireTouchAlways()
+        try attestation.requirePIN()
+        return attestation
+    }
+
+    /// Reads a certificate from disk, accepting PEM or raw DER.
+    static func loadCertificateDER(atPath path: String) throws -> Data {
+        let raw = try Data(contentsOf: URL(fileURLWithPath: path))
+        guard let text = String(data: raw, encoding: .utf8),
+              text.contains("-----BEGIN CERTIFICATE-----") else {
+            return raw  // already DER
+        }
+        let body = text
+            .components(separatedBy: "-----BEGIN CERTIFICATE-----").dropFirst().first?
+            .components(separatedBy: "-----END CERTIFICATE-----").first ?? ""
+        guard let der = Data(base64Encoded: body.filter { !$0.isWhitespace }) else {
+            throw CLIError("could not decode PEM certificate at \(path)")
+        }
+        return der
+    }
+
+    static func attest(_ args: [String]) async throws {
+        let opts = try Options(args)
+        let slot = try parseSlot(opts)
+        let card = try await PIVCard.connect()
+        defer { card.end() }
+        let (leaf, intermediate) = try await card.attestationBundle(slot: slot)
+
+        let attestation = try PIVAttestation.parse(certificateDER: leaf)
+        print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
+        print("public key (X9.63): \(hex(attestation.publicKey))")
+
+        if let rootPath = opts.values["attestation-root"] {
+            try PIVAttestation.verifyChain(
+                attestationDER: leaf,
+                intermediateDER: intermediate,
+                anchor: .pinnedRoot(try loadCertificateDER(atPath: rootPath))
+            )
+            print("chain: VERIFIED against pinned root \(rootPath)")
+        } else {
+            try PIVAttestation.verifyChain(
+                attestationDER: leaf,
+                intermediateDER: intermediate,
+                anchor: .cardSuppliedIntermediate
+            )
+            print("chain: consistent with the card's own F9 intermediate")
+            print("       (self-consistency only — pass --attestation-root for real proof)")
+        }
     }
 
     static func challenge(_ args: [String]) async throws {

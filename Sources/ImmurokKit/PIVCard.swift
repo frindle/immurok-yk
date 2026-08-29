@@ -128,6 +128,22 @@ public final class PIVCard {
         try await transmitChecked(PIVProtocol.buildAttest(slot: slot))
     }
 
+    /// The card's F9 attestation intermediate — the certificate Yubico
+    /// signs at manufacture, which in turn signs every slot attestation.
+    public func attestationIntermediate() async throws -> Data {
+        try await certificate(slot: PIVProtocol.slotAttestation)
+    }
+
+    /// Fetches a slot attestation together with the F9 intermediate needed
+    /// to check it. Neither is validated here — see `PIVAttestation`.
+    public func attestationBundle(
+        slot: UInt8 = PIVProtocol.slotSignature
+    ) async throws -> (attestation: Data, intermediate: Data) {
+        let leaf = try await attestationCertificate(slot: slot)
+        let intermediate = try await attestationIntermediate()
+        return (leaf, intermediate)
+    }
+
     /// The slot's public key as X9.63 (04||x||y), preferring attestation
     /// (proof of on-device generation) and falling back to the slot
     /// certificate for keys imported or attestation-unsupported firmware.

@@ -116,7 +116,13 @@ struct PIVProtocolTests {
         // Retired key management slots map onto 5FC10D...5FC120.
         expect(try PIVProtocol.certificateObjectTag(slot: 0x82) == Data([0x5F, 0xC1, 0x0D]))
         expect(try PIVProtocol.certificateObjectTag(slot: 0x95) == Data([0x5F, 0xC1, 0x20]))
-        expectThrows { _ = try PIVProtocol.certificateObjectTag(slot: 0xF9) }
+        // F9 is the Yubico attestation intermediate: not a key slot, but it
+        // does hold a certificate object (5FFF01), read for real off a
+        // YubiKey 5 to build the attestation chain.
+        expect(try PIVProtocol.certificateObjectTag(slot: 0xF9) == Data([0x5F, 0xFF, 0x01]))
+        // Slots with genuinely no certificate object still throw.
+        expectThrows { _ = try PIVProtocol.certificateObjectTag(slot: 0x81) }
+        expectThrows { _ = try PIVProtocol.certificateObjectTag(slot: 0xFF) }
     }
 
     func getCertificateAPDU() throws {

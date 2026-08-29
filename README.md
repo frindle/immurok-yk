@@ -71,7 +71,7 @@ not a drop-in for immurok-style local-event signing; PIV is.
 - `immurok` CLI: enrollment, challenge issuance, signing, verification,
   with host state (enrolled keys + pending challenges) persisted so replay
   protection holds across separate invocations.
-- `immurok-tests`: 42 tests / 87 expectations, including the negatives that
+- `immurok-tests`: 52 tests / 111 expectations, including the negatives that
   matter: replayed nonce, genuinely expired nonce (real wait), wrong key,
   malformed signature, and an assertion valid for a *different* pending
   action than the one being confirmed (both different-name and same-name
@@ -130,17 +130,20 @@ cross-check of a card-produced signature below. The card refuses any
 private-key operation with `6982` until a `VERIFY PIN` succeeds in the
 same session; touch does not substitute for it.
 
-> ### Caveat: immurok does not *validate* the attestation
+> ### Attestation is checked only when you ask for it
 >
-> `publicKey()` parses the attestation DER for its SubjectPublicKeyInfo
-> and nothing else — it does not check the certificate's signature, does
-> not chain it to the Yubico root, and does not read the policy
-> extensions. Enrollment therefore records *a* public key that the card
-> offered; it does not enforce "this key was generated on-device, with
-> touch always". The chain and policy checks above were done out of band
-> with `ykman` and `openssl`, and that is currently the only place they
-> happen. Until the library does them itself, read the claim as
-> provenance you can verify by hand, not a property the code guarantees.
+> A plain `enroll-piv` parses the attestation DER for its
+> SubjectPublicKeyInfo and nothing else — no signature check, no chain,
+> no policy extensions — so it records *a* public key the card offered
+> and proves neither on-card generation nor a touch requirement.
+>
+> `enroll-piv --require-attestation` does the real check: it verifies the
+> chain, asserts touch `always` (rejecting `cached`) and asserts a PIN is
+> required, all *before* the key is recorded. Without
+> `--attestation-root` it anchors at the F9 intermediate the card itself
+> supplied, which is self-consistency only and warns as much; pass
+> Yubico's PIV Root CA to make it proof of genuine hardware. See
+> SECURITY.md.
 
 With a YubiKey 5 plugged in:
 
@@ -163,8 +166,12 @@ swift build
 ./scripts/sign-smartcard.sh .build/debug/immurok
 .build/debug/immurok piv-info            # defaults to slot 9c
 
-# enroll from the card (prefers the F9 attestation cert)
-.build/debug/immurok enroll-piv --key-id my-yubikey
+# what does the card actually attest about this key?
+.build/debug/immurok attest               # serial, firmware, PIN + touch policy
+
+# enroll, refusing anything not attested as touch-always
+.build/debug/immurok enroll-piv --key-id my-yubikey --require-attestation \
+    --attestation-root /path/to/yubico-piv-ca.pem
 
 # full loop on hardware: 3 signatures, so expect 3 touches AND 3 PIN
 # prompts — PIVSigner.sign opens a fresh card session per signature, and
@@ -254,6 +261,7 @@ Sources/ImmurokKit/       the library
   PIVProtocol.swift         pure APDU/TLV layer (SP 800-73-4)
   PIVCard.swift             CryptoTokenKit transport + cert → pubkey
   PIVSigner.swift           hardware signer
+  PIVAttestation.swift      attestation parsing, chain + policy checks
   HostPersistence.swift     JSON snapshot/restore
 Sources/immurok/          CLI
 Sources/immurok-gui/      menu-bar app (key management, enroll, self-test)

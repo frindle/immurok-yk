@@ -17,6 +17,9 @@ public enum PIVProtocol {
     /// PIV Authentication key slot (the immurok-yk default).
     public static let slotAuthentication: UInt8 = 0x9A
     public static let slotSignature: UInt8 = 0x9C
+    /// Yubico attestation intermediate ("slot" F9 — a certificate object
+    /// only; it holds no key usable for GENERAL AUTHENTICATE).
+    public static let slotAttestation: UInt8 = 0xF9
 
     public enum ParseError: Error, Equatable {
         case truncated
@@ -154,6 +157,7 @@ public enum PIVProtocol {
         case 0x9C: return Data([0x5F, 0xC1, 0x0A])
         case 0x9D: return Data([0x5F, 0xC1, 0x0B])
         case 0x9E: return Data([0x5F, 0xC1, 0x01])
+        case 0xF9: return Data([0x5F, 0xFF, 0x01])  // Yubico attestation intermediate
         case 0x82...0x95:  // retired key management slots
             return Data([0x5F, 0xC1, 0x0D + (slot - 0x82)])
         default:

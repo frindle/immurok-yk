@@ -56,7 +56,7 @@ accept that the grant is time-bounded and say so plainly.
 | assertion moved to a different action | action digest inside signed bytes |
 | brute-forced signature | per-challenge attempt cap |
 | cross-protocol signature reuse | mandatory domain tag |
-| exported/copied key (PIV) | on-card generation + F9 attestation — **verified out of band only, see caveat below** |
+| exported/copied key (PIV) | on-card generation + F9 attestation, checked by `--require-attestation` — **opt-in, and only as strong as its anchor; see below** |
 
 ## Attestation is not enforced by this code
 
@@ -67,22 +67,37 @@ card's F9 intermediate and `CN=Yubico PIV Root CA Serial 263751`, and its
 Yubico extensions attest firmware 5.4.3, serial 24936835, and PIN `once`
 / touch `always`.
 
-But `immurok` itself does none of that checking. `PIVCard.publicKey()`
+`PIVCard.publicKey()` on its own still does none of that checking: it
 reads the attestation certificate purely to extract its
-SubjectPublicKeyInfo: no signature verification, no chain building, no
-root pinning, no inspection of the policy extensions — and on any error
-it silently falls back to the slot certificate, which carries no
-attestation meaning at all. A card that returned a self-signed
-certificate with an off-card key would enroll identically.
+SubjectPublicKeyInfo — no signature verification, no chain, no root
+pinning, no policy extensions — and on any error it falls back to the
+slot certificate, which carries no attestation meaning at all. **A plain
+`enroll-piv` therefore records *a* public key the card offered and
+establishes neither on-card generation nor a touch requirement.**
 
-So enrollment today records *a* public key the card offered. It does not
-establish on-card generation, and it does not establish that touch is
-required. Anyone relying on those properties must verify them out of band
-(`ykman piv keys attest` + `openssl verify` + decoding the extensions)
-before trusting an enrollment. Closing this means verifying the chain
-against a pinned Yubico root and asserting touch policy `always` at
-enrolment time; until then, treat the guarantee as operator-verified
-rather than code-enforced.
+`PIVAttestation` and `enroll-piv --require-attestation` close that gap
+when you ask for them. With the flag, enrollment parses the Yubico
+extensions, verifies the certificate chain, asserts touch policy
+`always` (`cached` is rejected — it is a 15-second time window, not one
+touch per signature) and asserts a PIN is required. Verification runs
+*before* the key is recorded, so a failed check cannot leave a
+half-trusted enrollment behind.
+
+Two limits remain, and both are deliberate:
+
+1. **It is opt-in.** The default path is unchanged, so imported keys and
+   attestation-less firmware still enroll. Anything relying on the
+   hardware guarantee must pass the flag.
+2. **It is only as strong as its anchor.** Without `--attestation-root`
+   the chain is anchored at the F9 intermediate *the card itself
+   supplied* — a self-consistency check that proves nothing against a
+   card you do not already trust, since a hostile card can mint both
+   certificates. It prints a warning saying so. Pass Yubico's published
+   PIV Root CA as `--attestation-root` for a claim that actually means
+   the key was generated on genuine Yubico hardware. No root is vendored
+   in this repo: pinning a trust anchor is the operator's decision, and
+   a root shipped by the same party as the code it validates adds
+   little.
 
 ## Threats it does not address
 

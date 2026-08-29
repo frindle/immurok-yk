@@ -53,6 +53,19 @@ import Foundation
         await runTest("getResponseAPDU") { pIVProtocolTests.getResponseAPDU() }
         await runTest("statusWordDescriptions") { pIVProtocolTests.statusWordDescriptions() }
 
+        print("== PIVAttestationTests ==")
+        let pIVAttestationTests = PIVAttestationTests()
+        await runTest("serialDecodesFromDERInteger") { try pIVAttestationTests.serialDecodesFromDERInteger() }
+        await runTest("serialDropsLeadingZeroPad") { try pIVAttestationTests.serialDropsLeadingZeroPad() }
+        await runTest("serialRejectsMalformedEncodings") { pIVAttestationTests.serialRejectsMalformedEncodings() }
+        await runTest("serialRejectsOversizedValue") { pIVAttestationTests.serialRejectsOversizedValue() }
+        await runTest("policyEncodingsMatchYubicoValues") { pIVAttestationTests.policyEncodingsMatchYubicoValues() }
+        await runTest("unknownPolicyByteIsNotCoerced") { pIVAttestationTests.unknownPolicyByteIsNotCoerced() }
+        await runTest("requireTouchAlwaysRejectsCachedAndNever") { pIVAttestationTests.requireTouchAlwaysRejectsCachedAndNever() }
+        await runTest("requireTouchAlwaysAcceptsAlways") { try pIVAttestationTests.requireTouchAlwaysAcceptsAlways() }
+        await runTest("requirePINRejectsNeverOnly") { pIVAttestationTests.requirePINRejectsNeverOnly() }
+        await runTest("requirePINAcceptsOnceAndAlways") { try pIVAttestationTests.requirePINAcceptsOnceAndAlways() }
+
         summarize()
     }
 }
