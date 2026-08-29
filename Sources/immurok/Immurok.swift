@@ -89,6 +89,7 @@ struct Immurok {
     struct Options {
         var values: [String: String] = [:]
         var flags: Set<String> = []
+        var multiValues: [String: [String]] = [:]
 
         init(_ args: [String]) throws {
             var i = 0
@@ -99,18 +100,49 @@ struct Immurok {
                 }
                 let name = String(arg.dropFirst(2))
                 if i + 1 < args.count, !args[i + 1].hasPrefix("--") {
-                    values[name] = args[i + 1]
+                    // Check for multi-value options
+                    if name == "attestation-root" || name == "attestation-intermediate" {
+                        if var existing = multiValues[name] {
+                            existing.append(args[i + 1])
+                            multiValues[name] = existing
+                        } else {
+                            multiValues[name] = [args[i + 1]]
+                        }
+                    } else {
+                        values[name] = args[i + 1]
+                    }
                     i += 2
                 } else {
                     flags.insert(name)
                     i += 1
                 }
             }
+            
+            // Check for required options that were given without values
+            let requiredOptions: Set<String> = [
+                "attestation-root", "key-id", "slot", "store", "challenge-id",
+                "signature", "message", "public-key", "pem", "action", "ttl"
+            ]
+            
+            let missingValues = flags.intersection(requiredOptions)
+            if !missingValues.isEmpty {
+                throw CLIError("option(s) \(missingValues.joined(separator: ", ")) require a value")
+            }
         }
 
         func require(_ name: String) throws -> String {
             guard let v = values[name] else { throw CLIError("missing --\(name)") }
             return v
+        }
+        
+        func multiRequire(_ name: String) throws -> [String] {
+            if let singleValue = values[name] {
+                return [singleValue]
+            } else if let multipleValues = multiValues[name] {
+                return multipleValues
+            } else {
+                throw CLIError("missing --\(name)")
+            }
         }
     }
 
@@ -223,7 +255,7 @@ struct Immurok {
         let attested = try await attestIfPossible(card: card, slot: slot, opts: opts)
         let pub: Data
         if let attested {
-            pub = attested.publicKey
+            pub = attested.attestation.publicKey
         } else {
             pub = try await card.publicKey(slot: slot)
         }
@@ -233,7 +265,12 @@ struct Immurok {
         print("enrolled '\(keyId)' from YubiKey PIV slot \(String(format: "%02X", slot))")
         print("public key (X9.63): \(hex(pub))")
         if let attested {
-            print("attested: \(attested.summary)")
+            switch attested.anchorUsed {
+            case .cardSuppliedIntermediate:
+                print("attested (SELF-CONSISTENCY ONLY -- not proof of genuine hardware): \(attested.attestation.summary)")
+            case .pinnedRoot:
+                print("attested (pinned root): \(attested.attestation.summary)")
+            }
         } else {
             print("attestation: NOT CHECKED — pass --require-attestation to enforce it")
         }
@@ -246,13 +283,17 @@ struct Immurok {
         card: PIVCard,
         slot: UInt8,
         opts: Options
-    ) async throws -> PIVAttestation? {
+    ) async throws -> (attestation: PIVAttestation, anchorUsed: PIVAttestation.Anchor)? {
         guard opts.flags.contains("require-attestation") else { return nil }
 
         let (leaf, intermediate) = try await card.attestationBundle(slot: slot)
         let anchor: PIVAttestation.Anchor
-        if let rootPath = opts.values["attestation-root"] {
-            anchor = .pinnedRoot(try loadCertificateDER(atPath: rootPath))
+        if let rootPaths = opts.multiValues["attestation-root"] {
+            let roots = try rootPaths.map { try loadCertificateDER(atPath: $0) }
+            anchor = .pinnedRoot(roots)
+        } else if let rootPath = opts.values["attestation-root"] {
+            // Backwards compatibility for single --attestation-root
+            anchor = .pinnedRoot([try loadCertificateDER(atPath: rootPath)])
         } else {
             fputs("""
                 warning: --require-attestation without --attestation-root anchors the chain at the \
@@ -272,7 +313,7 @@ struct Immurok {
         let attestation = try PIVAttestation.parse(certificateDER: leaf)
         try attestation.requireTouchAlways()
         try attestation.requirePIN()
-        return attestation
+        return (attestation, anchor)
     }
 
     /// Reads a certificate from disk, accepting PEM or raw DER.
@@ -298,16 +339,26 @@ struct Immurok {
         defer { card.end() }
         let (leaf, intermediate) = try await card.attestationBundle(slot: slot)
 
-        let attestation = try PIVAttestation.parse(certificateDER: leaf)
-        print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
-        print("public key (X9.63): \(hex(attestation.publicKey))")
-
-        if let rootPath = opts.values["attestation-root"] {
+        if let rootPaths = opts.multiValues["attestation-root"] {
+            let roots = try rootPaths.map { try loadCertificateDER(atPath: $0) }
             try PIVAttestation.verifyChain(
                 attestationDER: leaf,
                 intermediateDER: intermediate,
-                anchor: .pinnedRoot(try loadCertificateDER(atPath: rootPath))
+                anchor: .pinnedRoot(roots)
             )
+            let attestation = try PIVAttestation.parse(certificateDER: leaf)
+            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
+            print("public key (X9.63): \(hex(attestation.publicKey))")
+            print("chain: VERIFIED against pinned root(s)")
+        } else if let rootPath = opts.values["attestation-root"] {
+            try PIVAttestation.verifyChain(
+                attestationDER: leaf,
+                intermediateDER: intermediate,
+                anchor: .pinnedRoot([try loadCertificateDER(atPath: rootPath)])
+            )
+            let attestation = try PIVAttestation.parse(certificateDER: leaf)
+            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
+            print("public key (X9.63): \(hex(attestation.publicKey))")
             print("chain: VERIFIED against pinned root \(rootPath)")
         } else {
             try PIVAttestation.verifyChain(
@@ -315,6 +366,9 @@ struct Immurok {
                 intermediateDER: intermediate,
                 anchor: .cardSuppliedIntermediate
             )
+            let attestation = try PIVAttestation.parse(certificateDER: leaf)
+            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
+            print("public key (X9.63): \(hex(attestation.publicKey))")
             print("chain: consistent with the card's own F9 intermediate")
             print("       (self-consistency only — pass --attestation-root for real proof)")
         }

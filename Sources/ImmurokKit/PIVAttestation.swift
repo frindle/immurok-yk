@@ -189,7 +189,7 @@ public struct PIVAttestation: Equatable {
         /// (`ykman`-independent, e.g. Yubico's published PIV Root CA). This
         /// is the only variant that actually proves the key was generated on
         /// genuine Yubico hardware.
-        case pinnedRoot(Data)
+        case pinnedRoot([Data])
     }
 
     /// Verifies `attestationDER` chains to `anchor` through `intermediateDER`.
@@ -208,15 +208,19 @@ public struct PIVAttestation: Equatable {
             throw AttestationError.chainRejected("F9 intermediate is not a parseable certificate")
         }
 
-        let anchorCert: SecCertificate
+        let anchorCerts: [SecCertificate]
         switch anchor {
         case .cardSuppliedIntermediate:
-            anchorCert = intermediate
-        case .pinnedRoot(let rootDER):
-            guard let root = SecCertificateCreateWithData(nil, rootDER as CFData) else {
-                throw AttestationError.chainRejected("pinned root is not a parseable certificate")
+            anchorCerts = [intermediate]
+        case .pinnedRoot(let rootDERs):
+            var certs: [SecCertificate] = []
+            for rootDER in rootDERs {
+                guard let root = SecCertificateCreateWithData(nil, rootDER as CFData) else {
+                    throw AttestationError.chainRejected("pinned root is not a parseable certificate")
+                }
+                certs.append(root)
             }
-            anchorCert = root
+            anchorCerts = certs
         }
 
         var trust: SecTrust?
@@ -228,7 +232,9 @@ public struct PIVAttestation: Equatable {
         guard status == errSecSuccess, let trust else {
             throw AttestationError.chainRejected("SecTrustCreateWithCertificates failed (\(status))")
         }
-        SecTrustSetAnchorCertificates(trust, [anchorCert] as CFArray)
+        
+        // For multiple anchors, we need to set them all as anchor certificates
+        SecTrustSetAnchorCertificates(trust, anchorCerts as CFArray)
         // Yubico's chain is not in the system store; only our anchor counts.
         SecTrustSetAnchorCertificatesOnly(trust, true)
 
@@ -247,9 +253,12 @@ public struct PIVAttestation: Equatable {
             throw AttestationError.chainRejected("evaluated chain is degenerate (fewer than 2 certificates)")
         }
         let leafDER = SecCertificateCopyData(leaf) as Data
-        let anchorDER = SecCertificateCopyData(anchorCert) as Data
-        guard leafDER != anchorDER else {
-            throw AttestationError.chainRejected("leaf certificate is identical to the anchor; refusing a self-referential chain")
+        // Check against all anchors, not just one
+        for anchorCert in anchorCerts {
+            let anchorDER = SecCertificateCopyData(anchorCert) as Data
+            guard leafDER != anchorDER else {
+                throw AttestationError.chainRejected("leaf certificate is identical to the anchor; refusing a self-referential chain")
+            }
         }
     }
 
