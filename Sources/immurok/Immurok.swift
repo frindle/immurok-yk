@@ -308,7 +308,7 @@ struct Immurok {
         do {
             let signer: ChallengeSigner
             if usePIV {
-                print("== immurok demo (YubiKey PIV signer — expect 2 touches) ==")
+                print("== immurok demo (YubiKey PIV signer — expect 3 touches, 3 PIN prompts) ==")
                 signer = PIVSigner(keyId: "demo-piv", pinProvider: obtainPIN)
             } else {
                 print("== immurok demo (software signer — real crypto, no hardware presence) ==")
