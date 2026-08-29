@@ -58,7 +58,7 @@ accept that the grant is time-bounded and say so plainly.
 | cross-protocol signature reuse | mandatory domain tag |
 | exported/copied key (PIV) | on-card generation + F9 attestation, checked by `--require-attestation` — **opt-in, and only as strong as its anchor; see below** |
 
-## Attestation is not enforced by this code
+## Attestation is enforced only when you ask for it
 
 The table above credits F9 attestation with ruling out an exported or
 copied key. That property is real, and it was confirmed against hardware

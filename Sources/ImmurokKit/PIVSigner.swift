@@ -12,8 +12,16 @@ import CryptoKit
 ///     assertion proves a human hand at the key — the immurok property.
 ///   - pin policy `once`/`always`: knowledge factor on top of possession.
 ///   - the private key is generated on-card and cannot leave it; enrollment
-///     reads only the public key (preferring the F9 attestation cert, which
-///     also proves on-device generation).
+///     reads only the public key, preferring the F9 attestation cert.
+///
+/// Those are the properties a *genuine, correctly provisioned* card has.
+/// This type does not establish them: it signs with whatever slot it is
+/// pointed at, and `PIVCard.publicKey()` extracts a public key without
+/// validating anything. Only `PIVAttestation.verifyChain` plus
+/// `requireTouchAlways()` — reached via `enroll-piv --require-attestation`
+/// — actually checks that the key was generated on-card under a touch
+/// policy. Read the bullets above as "what the hardware provides when
+/// verified", not as guarantees this class enforces.
 ///
 /// A new card connection is made per operation — connections are cheap over
 /// CCID and holding one open fights other PIV users (ssh-agent, etc.).
