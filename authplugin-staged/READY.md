@@ -22,13 +22,23 @@ SSH authenticates through PAM (`/etc/pam.d/sshd`), a completely separate stack f
 Services, so **a SecurityAgent plugin cannot block it**. This is your guaranteed way back in.
 Confirm from another machine that you can actually `ssh` in **before** step 3.
 
-### 2. Generate the PIV key — ⚠ DESTRUCTIVE
+### 2. Generate the PIV key — ⚠ DESTRUCTIVE — **ALREADY DONE, SKIP IT**
+
+> **As of 2026-08-29 this step is complete and must NOT be re-run.** YubiKey serial 24936835 already
+> holds an ECCP256 key in slot 9C: `Origin: GENERATED`, `PIN required: ONCE`, `Touch required: ALWAYS`
+> — exactly what this step was meant to produce, confirmed by on-card attestation. It is enrolled with
+> immurok as key id `yubikey-1`. **Re-running the generate command below would destroy that key
+> irreversibly, with no undo and no backup, invalidating the enrollment.** Confirm with `ykman piv info`
+> and then move to step 3.
+
 ```
-ykman piv info
+ykman piv info          # ← run this and READ IT. If slot 9C lists a key, STOP; skip to step 3.
 ```
-**Read that output first.** Generating into a slot that already holds a key overwrites it
-irreversibly. **Use 9C.** Slot 9A is reserved for the macOS PIV login pairing —
-`guided-piv-setup.sh` hardcodes 9A, and whichever of the two ran second would destroy the other's key.
+
+Only if slot 9C is genuinely empty (a different key, or after a PIV reset). Generating into an occupied
+slot overwrites it irreversibly. **Use 9C.** Slot 9A is reserved for the macOS PIV login pairing —
+`machine-config/bin/guided-piv-setup.sh` hardcodes 9A, and whichever of the two ran second would
+destroy the other's key.
 
 ```
 ykman piv keys generate --algorithm ECCP256 --pin-policy once --touch-policy always 9c /tmp/piv-9c.pem
@@ -67,6 +77,18 @@ The mechanism's default decision is **allow**. It flips to deny under exactly on
 returned a *signature* and that signature did *not* verify. No config, no enrolled pubkey, relay
 unreachable, relay hung, relay timed out — all allow, in both modes.
 
-## Still unverified
-**Real APDUs over CCID.** No YubiKey has ever been attached to this machine, so everything up to the
-card is proven and the card itself is not. Step 2 is the first time that path runs for real.
+## Verification status — updated 2026-08-29
+
+**Real APDUs over CCID: now partly proven.** A YubiKey 5C NFC (fw 5.4.3, serial 24936835) was attached
+to this machine on 2026-08-29 and the read side of the card path ran for real: CryptoTokenKit
+transport, F9 attestation read, public key extraction (matching `ykman`/`openssl` byte for byte), and
+`enroll-piv`. The slot 9C attestation chains to `CN=Yubico PIV Attestation` → `CN=Yubico PIV Root CA
+Serial 263751` and attests PIN `once` / touch `always`.
+
+**Still unverified: the signing leg.** `GENERAL AUTHENTICATE` has not run — it needs the PIV PIN, which
+the card demands before any private-key operation (`6982` otherwise). So the relay's verify path is
+still exercised only against software-produced signatures. That gap matters here specifically because
+the deny branch is the one that has never seen a real card signature.
+
+That same run found the CLI defaulted to slot **9A** while every doc said 9C (fixed, `e744991`), and
+that the demo advertised 2 touches when it takes 3 (fixed, `4c00407`).

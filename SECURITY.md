@@ -56,7 +56,33 @@ accept that the grant is time-bounded and say so plainly.
 | assertion moved to a different action | action digest inside signed bytes |
 | brute-forced signature | per-challenge attempt cap |
 | cross-protocol signature reuse | mandatory domain tag |
-| exported/copied key (PIV) | on-card generation + F9 attestation |
+| exported/copied key (PIV) | on-card generation + F9 attestation — **verified out of band only, see caveat below** |
+
+## Attestation is not enforced by this code
+
+The table above credits F9 attestation with ruling out an exported or
+copied key. That property is real, and it was confirmed against hardware
+on 2026-08-29 — the slot 9C attestation certificate verifies under the
+card's F9 intermediate and `CN=Yubico PIV Root CA Serial 263751`, and its
+Yubico extensions attest firmware 5.4.3, serial 24936835, and PIN `once`
+/ touch `always`.
+
+But `immurok` itself does none of that checking. `PIVCard.publicKey()`
+reads the attestation certificate purely to extract its
+SubjectPublicKeyInfo: no signature verification, no chain building, no
+root pinning, no inspection of the policy extensions — and on any error
+it silently falls back to the slot certificate, which carries no
+attestation meaning at all. A card that returned a self-signed
+certificate with an off-card key would enroll identically.
+
+So enrollment today records *a* public key the card offered. It does not
+establish on-card generation, and it does not establish that touch is
+required. Anyone relying on those properties must verify them out of band
+(`ykman piv keys attest` + `openssl verify` + decoding the extensions)
+before trusting an enrollment. Closing this means verifying the chain
+against a pinned Yubico root and asserting touch policy `always` at
+enrolment time; until then, treat the guarantee as operator-verified
+rather than code-enforced.
 
 ## Threats it does not address
 

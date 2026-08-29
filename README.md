@@ -98,42 +98,99 @@ swift run immurok help
 Command Line Tools-only Mac XCTest is absent and the CLT's bundled
 Testing.framework is broken at runtime — see `Sources/immurok-tests/Harness.swift`.)
 
-## What needs hardware, and exactly how to verify it
+## Hardware status — first verified on metal 2026-08-29
 
-`PIVCard` (CryptoTokenKit transport) and `PIVSigner` are fully implemented,
-not stubs — but no YubiKey was available on the machine this was built on,
-so the last hop (real APDUs over CCID) is untested. Verified as far as
-physically possible: with the smartcard entitlement the slot manager
-resolves and the probe correctly reports "no smart-card reader/slot found";
-without the entitlement the error message points at the signing script.
+`PIVCard` (CryptoTokenKit transport) and `PIVSigner` are implemented, not
+stubs, and have now been run against a real key: YubiKey 5C NFC, firmware
+5.4.3, serial 24936835, slot 9C holding an ECCP256 key generated on-card
+with PIN policy `once` and touch policy `always`.
+
+**Verified on hardware (none of this needs the PIN):**
+
+- The CryptoTokenKit transport reaches the card — real APDUs, real status
+  words, GET RESPONSE chaining over a ~600-byte certificate.
+- The F9 attestation read succeeds, and `publicKey()` resolves through the
+  attestation certificate rather than the slot certificate — slot 9C holds
+  no certificate of its own, so the attestation path is the one that runs.
+- The public key immurok reads matches `ykman piv keys export` piped
+  through `openssl ec -pubin` byte for byte, via a fully independent path.
+- `enroll-piv` enrolls from the card and the enrollment persists.
+- The attestation certificate verifies under the card's own F9
+  intermediate (`CN=Yubico PIV Attestation`), itself issued by
+  `CN=Yubico PIV Root CA Serial 263751`. Its Yubico extensions decode to
+  firmware 5.4.3, serial 24936835, and PIN `once` / touch `always` — so
+  the touch guarantee is *attested by the card*, not merely reported by
+  `ykman`.
+- Host side, checked with no immurok code in the loop: an issued message
+  is exactly `"immurok-yk/v1" || nonce(32) || SHA256(action)`, 77 bytes.
+
+**Still unverified — needs the PIV PIN.** The signing leg itself
+(`GENERAL AUTHENTICATE`): `sign --piv`, `demo --piv`, and the openssl
+cross-check of a card-produced signature below. The card refuses any
+private-key operation with `6982` until a `VERIFY PIN` succeeds in the
+same session; touch does not substitute for it.
+
+> ### Caveat: immurok does not *validate* the attestation
+>
+> `publicKey()` parses the attestation DER for its SubjectPublicKeyInfo
+> and nothing else — it does not check the certificate's signature, does
+> not chain it to the Yubico root, and does not read the policy
+> extensions. Enrollment therefore records *a* public key that the card
+> offered; it does not enforce "this key was generated on-device, with
+> touch always". The chain and policy checks above were done out of band
+> with `ykman` and `openssl`, and that is currently the only place they
+> happen. Until the library does them itself, read the claim as
+> provenance you can verify by hand, not a property the code guarantees.
 
 With a YubiKey 5 plugged in:
 
 ```sh
 brew install ykman
 
-# one-time key setup: generate ECCP256 on-card in slot 9c, touch required for every signature.
-# 9C, not 9A: slot 9A is reserved for macOS PIV login pairing (guided-piv-setup.sh hardcodes it).
-# Generating into a slot that already holds a key overwrites it irreversibly — run `ykman piv info` first.
+# ⚠ ONE-TIME KEY SETUP — SKIP THIS IF A KEY IS ALREADY PRESENT.
+# `ykman piv info` first: generating into an occupied slot destroys the
+# existing key irreversibly, and there is no undo.
+# 9C, not 9A: slot 9A is reserved for macOS PIV login pairing
+# (machine-config/bin/guided-piv-setup.sh hardcodes 9A, and whichever of
+# the two ran second would destroy the other's key).
+ykman piv info
 ykman piv keys generate --algorithm ECCP256 --pin-policy once --touch-policy always 9c /tmp/piv-9c.pem
 
-# build, entitle, and probe (swift run re-links and drops the signature — invoke .build/debug directly)
+# build, entitle, and probe. `swift build` re-links and DROPS the code
+# signature, so re-sign after every build and invoke .build/debug
+# directly — `swift run` will not carry the entitlement.
 swift build
 ./scripts/sign-smartcard.sh .build/debug/immurok
-.build/debug/immurok piv-info
+.build/debug/immurok piv-info            # defaults to slot 9c
 
-# enroll from the card (prefers the F9 attestation cert — proves on-device generation)
+# enroll from the card (prefers the F9 attestation cert)
 .build/debug/immurok enroll-piv --key-id my-yubikey
 
-# full loop on hardware (PIN from Keychain; expect 3 touches)
-security add-generic-password -s immurok-piv-pin -a piv -w   # once, interactive
+# full loop on hardware: 3 signatures, so expect 3 touches AND 3 PIN
+# prompts — PIVSigner.sign opens a fresh card session per signature, and
+# the card's `once` policy means once per *session*.
+.build/debug/immurok demo --piv          # prompts for the PIN via getpass
+
+# non-interactive (unattended runs only — puts the PIN in the process
+# environment). Store it once:
+#   security add-generic-password -s immurok-piv-pin -a piv -w
 IMMUROK_PIV_PIN=$(security find-generic-password -s immurok-piv-pin -w) .build/debug/immurok demo --piv
 
 # or step by step
 .build/debug/immurok challenge --key-id my-yubikey --action "unlock-screen"
-IMMUROK_PIV_PIN=$(security find-generic-password -s immurok-piv-pin -w) .build/debug/immurok sign --challenge-id <UUID> --piv
+.build/debug/immurok sign --challenge-id <UUID> --piv
 .build/debug/immurok verify --challenge-id <UUID> --signature <HEX>
 ```
+
+A wrong PIN burns one of three tries before the PUK is needed; a correct
+one resets the counter. Verify the attestation out of band with:
+
+```sh
+ykman piv keys attest 9c /tmp/attest-9c.pem
+ykman piv certificates export f9 /tmp/f9.pem
+openssl verify -partial_chain -trusted /tmp/f9.pem /tmp/attest-9c.pem
+```
+
 
 Independent sanity check that the card's signature matches this repo's
 contract, without any immurok code in the loop:
@@ -199,6 +256,22 @@ Sources/ImmurokKit/       the library
   PIVSigner.swift           hardware signer
   HostPersistence.swift     JSON snapshot/restore
 Sources/immurok/          CLI
+Sources/immurok-gui/      menu-bar app (key management, enroll, self-test)
 Sources/immurok-tests/    framework-free test runner
-scripts/                  crosscheck.sh, make-vectors.sh, sign-smartcard.sh
+scripts/                  crosscheck.sh, make-vectors.sh, run-gui.sh,
+                          sign-smartcard.sh, smartcard.entitlements
+authplugin-staged/        built SecurityAgent plugin + runbook (needs sudo)
 ```
+
+`immurok-gui` is an optional AppKit menu-bar front end over the same
+`ImmurokKit` calls the CLI uses — slot picker, enrollment, and a self-test
+panel. It needs the same smart-card entitlement as the CLI — without it
+`TKSmartCardSlotManager.default` is nil and no key is visible at all — so
+launch it through its script, which builds, signs and runs in one step:
+
+```sh
+./scripts/run-gui.sh          # or: ./scripts/run-gui.sh release
+```
+
+It is an `.accessory` app: no Dock icon, look for the key glyph in the
+menu bar. Quit from its own menu or `pkill -f immurok-gui`.
