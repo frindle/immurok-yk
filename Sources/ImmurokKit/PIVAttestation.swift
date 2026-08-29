@@ -135,11 +135,24 @@ public struct PIVAttestation: Equatable {
             throw AttestationError.malformed("serial extension is not a DER INTEGER")
         }
         let length = Int(bytes[1])
-        guard bytes.count >= 2 + length, length > 0 else {
-            throw AttestationError.malformed("serial INTEGER length \(length) overruns the extension")
+        guard length < 0x80 else {
+            throw AttestationError.malformed("serial INTEGER uses long-form length; only short-form is supported")
+        }
+        guard length > 0, bytes.count == 2 + length else {
+            throw AttestationError.malformed("serial INTEGER length \(length) does not match buffer size \(bytes.count)")
         }
         var value = Array(bytes[2..<(2 + length)])
-        while value.count > 1, value[0] == 0x00 { value.removeFirst() }
+        guard value[0] & 0x80 == 0 else {
+            throw AttestationError.malformed("serial INTEGER is negative")
+        }
+        // DER minimal encoding: a leading 0x00 is legal only when the next
+        // byte's high bit is set (i.e. the pad is load-bearing).
+        if value.count > 1, value[0] == 0x00 {
+            guard value[1] & 0x80 != 0 else {
+                throw AttestationError.malformed("serial INTEGER has an unnecessary leading zero (non-minimal DER)")
+            }
+            value.removeFirst()
+        }
         guard value.count <= 4 else {
             throw AttestationError.malformed("serial does not fit in 32 bits")
         }
@@ -223,6 +236,20 @@ public struct PIVAttestation: Equatable {
         guard SecTrustEvaluateWithError(trust, &trustError) else {
             let why = (trustError as Error?)?.localizedDescription ?? "unknown"
             throw AttestationError.chainRejected(why)
+        }
+
+        // SecTrust is satisfied by a leaf that is itself in the anchor list,
+        // so a single self-referential certificate would otherwise pass as a
+        // verified "chain". Require a real link. (SecTrustCopyCertificateChain
+        // is macOS 12+; this package targets 13.)
+        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              chain.count >= 2 else {
+            throw AttestationError.chainRejected("evaluated chain is degenerate (fewer than 2 certificates)")
+        }
+        let leafDER = SecCertificateCopyData(leaf) as Data
+        let anchorDER = SecCertificateCopyData(anchorCert) as Data
+        guard leafDER != anchorDER else {
+            throw AttestationError.chainRejected("leaf certificate is identical to the anchor; refusing a self-referential chain")
         }
     }
 

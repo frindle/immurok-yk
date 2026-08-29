@@ -30,6 +30,35 @@ struct PIVAttestationTests {
         expectThrows { _ = try PIVAttestation.decodeSerial([]) }
     }
 
+    /// Long-form length is not merely unsupported, it is dangerous: read as a
+    /// short-form length, 0x81 becomes 129 and the leading-zero strip turns
+    /// this invalid encoding into the REAL serial 24936835.
+    func serialRejectsLongFormLength() {
+        let crafted: [UInt8] = [0x02, 0x81] + [UInt8](repeating: 0x00, count: 125) + [0x01, 0x7C, 0x81, 0x83]
+        expectThrows { _ = try PIVAttestation.decodeSerial(crafted) }
+    }
+
+    /// Bytes after the INTEGER must be an error, not silently ignored --
+    /// otherwise a crafted extension smuggles a chosen serial past the parser.
+    func serialRejectsTrailingBytes() {
+        expectThrows { _ = try PIVAttestation.decodeSerial([0x02, 0x01, 0x05, 0xFF, 0xFF]) }
+    }
+
+    /// A serial is unsigned; a high bit set in the first content byte means
+    /// the encoding is a negative INTEGER and must not read as 4294967295.
+    func serialRejectsNegativeInteger() {
+        expectThrows { _ = try PIVAttestation.decodeSerial([0x02, 0x04, 0xFF, 0xFF, 0xFF, 0xFF]) }
+    }
+
+    /// DER requires minimal encoding: a leading 0x00 is legal only when the
+    /// next byte's high bit is set. Anything else is a non-canonical encoding
+    /// of the same number, and accepting it means two byte strings attest the
+    /// same serial.
+    func serialRejectsNonMinimalEncoding() {
+        expectThrows { _ = try PIVAttestation.decodeSerial([0x02, 0x02, 0x00, 0x01]) }
+        expectThrows { _ = try PIVAttestation.decodeSerial([0x02, 0x03, 0x00, 0x00, 0xFF]) }
+    }
+
     /// Wider than 32 bits must be rejected outright, never truncated into a
     /// serial that looks legitimate.
     func serialRejectsOversizedValue() {

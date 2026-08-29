@@ -59,6 +59,10 @@ import Foundation
         await runTest("serialDropsLeadingZeroPad") { try pIVAttestationTests.serialDropsLeadingZeroPad() }
         await runTest("serialRejectsMalformedEncodings") { pIVAttestationTests.serialRejectsMalformedEncodings() }
         await runTest("serialRejectsOversizedValue") { pIVAttestationTests.serialRejectsOversizedValue() }
+        await runTest("serialRejectsLongFormLength") { pIVAttestationTests.serialRejectsLongFormLength() }
+        await runTest("serialRejectsTrailingBytes") { pIVAttestationTests.serialRejectsTrailingBytes() }
+        await runTest("serialRejectsNegativeInteger") { pIVAttestationTests.serialRejectsNegativeInteger() }
+        await runTest("serialRejectsNonMinimalEncoding") { pIVAttestationTests.serialRejectsNonMinimalEncoding() }
         await runTest("policyEncodingsMatchYubicoValues") { pIVAttestationTests.policyEncodingsMatchYubicoValues() }
         await runTest("unknownPolicyByteIsNotCoerced") { pIVAttestationTests.unknownPolicyByteIsNotCoerced() }
         await runTest("requireTouchAlwaysRejectsCachedAndNever") { pIVAttestationTests.requireTouchAlwaysRejectsCachedAndNever() }
