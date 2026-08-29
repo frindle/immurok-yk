@@ -107,7 +107,7 @@ public final class PIVCard {
     /// touch policy is `always`/`cached`, this call blocks until the YubiKey
     /// is touched (the LED blinks) or the card times out with 6982.
     /// Returns the DER-encoded ECDSA signature.
-    public func signDigest(_ digest: Data, slot: UInt8 = PIVProtocol.slotAuthentication) async throws -> Data {
+    public func signDigest(_ digest: Data, slot: UInt8 = PIVProtocol.slotSignature) async throws -> Data {
         let apdu = try PIVProtocol.buildGeneralAuthenticateECDSA(slot: slot, digest: digest)
         let response = try await transmitChecked(apdu)
         return try PIVProtocol.parseGeneralAuthenticateResponse(response)
@@ -115,7 +115,7 @@ public final class PIVCard {
 
     /// The X.509 certificate stored for `slot` (requires one to have been
     /// written, e.g. `ykman piv certificates generate`).
-    public func certificate(slot: UInt8 = PIVProtocol.slotAuthentication) async throws -> Data {
+    public func certificate(slot: UInt8 = PIVProtocol.slotSignature) async throws -> Data {
         let apdu = try PIVProtocol.buildGetCertificate(slot: slot)
         let response = try await transmitChecked(apdu)
         return try PIVProtocol.parseCertificateObject(response)
@@ -124,14 +124,14 @@ public final class PIVCard {
     /// Yubico on-card attestation certificate for `slot` — proves the key
     /// was generated on this device, and carries the slot's public key.
     /// Works without any certificate having been written to the slot.
-    public func attestationCertificate(slot: UInt8 = PIVProtocol.slotAuthentication) async throws -> Data {
+    public func attestationCertificate(slot: UInt8 = PIVProtocol.slotSignature) async throws -> Data {
         try await transmitChecked(PIVProtocol.buildAttest(slot: slot))
     }
 
     /// The slot's public key as X9.63 (04||x||y), preferring attestation
     /// (proof of on-device generation) and falling back to the slot
     /// certificate for keys imported or attestation-unsupported firmware.
-    public func publicKey(slot: UInt8 = PIVProtocol.slotAuthentication) async throws -> Data {
+    public func publicKey(slot: UInt8 = PIVProtocol.slotSignature) async throws -> Data {
         let certDER: Data
         do {
             certDER = try await attestationCertificate(slot: slot)

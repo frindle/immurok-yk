@@ -28,7 +28,7 @@ public final class PIVSigner: ChallengeSigner {
 
     public init(
         keyId: String,
-        slot: UInt8 = PIVProtocol.slotAuthentication,
+        slot: UInt8 = PIVProtocol.slotSignature,
         pinProvider: @escaping () throws -> String
     ) {
         self.keyId = keyId

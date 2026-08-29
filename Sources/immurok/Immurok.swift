@@ -49,13 +49,13 @@ struct Immurok {
               Create a SOFTWARE signer keypair (test double, real crypto) and enroll it.
           immurok enroll     --key-id ID (--public-key HEX | --pem FILE) [--store DIR]
               Enroll an existing public key (e.g. exported with `ykman piv keys generate`).
-          immurok enroll-piv [--key-id ID] [--slot 9a|9c] [--store DIR]
+          immurok enroll-piv [--key-id ID] [--slot 9a|9c (default 9c)] [--store DIR]
               Read the public key off a plugged-in YubiKey's PIV slot (attestation
               preferred) and enroll it. REQUIRES HARDWARE.
           immurok challenge  --key-id ID --action STRING [--ttl SECONDS] [--store DIR]
               Issue a challenge for a pending action. Prints challenge id + message hex.
           immurok sign       (--challenge-id UUID | --message HEX) [--key-id ID] [--piv]
-                             [--slot 9a|9c] [--store DIR]
+                             [--slot 9a|9c (default 9c)] [--store DIR]
               Produce the assertion. Default: stored software key. --piv: YubiKey
               (verifies PIN, then blocks for touch if the slot's policy demands it).
           immurok verify     --challenge-id UUID --signature HEX [--store DIR]
@@ -151,8 +151,8 @@ struct Immurok {
 
     static func parseSlot(_ opts: Options) throws -> UInt8 {
         switch opts.values["slot"]?.lowercased() {
-        case nil, "9a": return PIVProtocol.slotAuthentication
-        case "9c": return PIVProtocol.slotSignature
+        case "9a": return PIVProtocol.slotAuthentication
+        case nil, "9c": return PIVProtocol.slotSignature
         case let other?: throw CLIError("unsupported slot \(other) (use 9a or 9c)")
         }
     }

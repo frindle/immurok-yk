@@ -66,12 +66,13 @@ extension NSStackView {
     }
 }
 
-/// The 9a/9c picker shared by the enroll and self-test panels. 9a
-/// (authentication) is the default the CLI and README use.
+/// The 9a/9c picker shared by the enroll and self-test panels. 9c
+/// (digital signature) is the default the CLI and README use; 9a is
+/// reserved for macOS PIV login pairing.
 func makeSlotPopUp() -> NSPopUpButton {
     let popup = NSPopUpButton()
     popup.addItems(withTitles: ["9a — Authentication", "9c — Digital Signature"])
-    popup.selectItem(at: 0)
+    popup.selectItem(at: 1)
     return popup
 }
 
