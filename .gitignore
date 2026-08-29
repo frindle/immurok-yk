@@ -2,3 +2,6 @@
 .DS_Store
 *.pem
 .swiftpm/
+
+# Build output — the bundle is rebuilt by authplugin/scripts/build.sh
+authplugin/build/
