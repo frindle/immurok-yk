@@ -196,16 +196,30 @@ public struct PIVAttestation: Equatable {
     ///
     /// Uses a basic X.509 policy: signatures and validity dates are checked,
     /// hostname/EKU are not (these are not TLS certificates).
+    /// - Parameter extraIntermediates: certificates needed to bridge the leaf
+    ///   to a pinned root that the card cannot supply. Current YubiKeys
+    ///   (firmware >= 5.7) chain through an off-card intermediate
+    ///   ("Yubico PIV Attestation B2 1"), so without these a genuine root
+    ///   CANNOT verify such a card at all.
     public static func verifyChain(
         attestationDER: Data,
         intermediateDER: Data,
-        anchor: Anchor
+        anchor: Anchor,
+        extraIntermediates: [Data] = []
     ) throws {
         guard let leaf = SecCertificateCreateWithData(nil, attestationDER as CFData) else {
             throw AttestationError.notACertificate
         }
         guard let intermediate = SecCertificateCreateWithData(nil, intermediateDER as CFData) else {
             throw AttestationError.chainRejected("F9 intermediate is not a parseable certificate")
+        }
+
+        var bridging: [SecCertificate] = []
+        for der in extraIntermediates {
+            guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
+                throw AttestationError.chainRejected("supplied intermediate is not a parseable certificate")
+            }
+            bridging.append(cert)
         }
 
         let anchorCerts: [SecCertificate]
@@ -221,11 +235,24 @@ public struct PIVAttestation: Equatable {
                 certs.append(root)
             }
             anchorCerts = certs
+            // Pinning the F9 certificate the card itself just handed us is
+            // byte-for-byte the self-consistency check -- a hostile card mints
+            // both -- but it would otherwise be reported as "VERIFIED against
+            // pinned root", the strongest label this tool prints. Refuse,
+            // rather than dress a weak check in strong words.
+            for rootDER in rootDERs where rootDER == intermediateDER {
+                throw AttestationError.chainRejected(
+                    "pinned root is the card's own F9 intermediate -- that proves nothing a hostile "
+                    + "card could not forge. Pin a real Yubico root (and pass the bridging "
+                    + "intermediate with --attestation-intermediate), or omit --attestation-root to "
+                    + "get the honest self-consistency result."
+                )
+            }
         }
 
         var trust: SecTrust?
         let status = SecTrustCreateWithCertificates(
-            [leaf, intermediate] as CFArray,
+            ([leaf, intermediate] + bridging) as CFArray,
             SecPolicyCreateBasicX509(),
             &trust
         )

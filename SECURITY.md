@@ -63,7 +63,9 @@ accept that the grant is time-bounded and say so plainly.
 The table above credits F9 attestation with ruling out an exported or
 copied key. That property is real, and it was confirmed against hardware
 on 2026-08-29 — the slot 9C attestation certificate verifies under the
-card's F9 intermediate and `CN=Yubico PIV Root CA Serial 263751`, and its
+card's F9 intermediate and `CN=Yubico PIV Root CA Serial 263751` (that
+was the firmware 5.4.3 key; a 5.8.0 key chains through
+`CN=Yubico PIV Attestation B2 1` instead), and its
 Yubico extensions attest firmware 5.4.3, serial 24936835, and PIN `once`
 / touch `always`.
 
@@ -92,9 +94,19 @@ Two limits remain, and both are deliberate:
    the chain is anchored at the F9 intermediate *the card itself
    supplied* — a self-consistency check that proves nothing against a
    card you do not already trust, since a hostile card can mint both
-   certificates. It prints a warning saying so. Pass Yubico's published
-   PIV Root CA as `--attestation-root` for a claim that actually means
-   the key was generated on genuine Yubico hardware. No root is vendored
+   certificates. It prints a warning saying so, and pinning the card's own
+   F9 certificate is refused outright rather than reported as verified.
+
+   For a claim that actually means "generated on genuine Yubico hardware",
+   pin a real Yubico root with `--attestation-root`. **Note there are two
+   attestation PKI generations**, and one root does not cover both:
+   firmware 5.4.x chains to `CN=Yubico PIV Root CA Serial 263751`
+   directly, while firmware >= 5.7 chains through an off-card intermediate
+   (`CN=Yubico PIV Attestation B2 1`) that the card does not hand out. For
+   those keys the root alone CANNOT verify the chain — supply the bridging
+   certificate with `--attestation-intermediate`. Both options repeat, so
+   several roots and intermediates can be pinned at once to accept either
+   generation. No root is vendored
    in this repo: pinning a trust anchor is the operator's decision, and
    a root shipped by the same party as the code it validates adds
    little.

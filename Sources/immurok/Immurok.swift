@@ -51,14 +51,18 @@ struct Immurok {
           immurok enroll     --key-id ID (--public-key HEX | --pem FILE) [--store DIR]
               Enroll an existing public key (e.g. exported with `ykman piv keys generate`).
           immurok enroll-piv [--key-id ID] [--slot 9a|9c (default 9c)] [--store DIR]
-                             [--require-attestation] [--attestation-root PEM|DER]
+                             [--require-attestation] [--attestation-root PEM|DER]...
+                             [--attestation-intermediate PEM|DER]...
               Read the public key off a plugged-in YubiKey's PIV slot (attestation
               preferred) and enroll it. REQUIRES HARDWARE.
               --require-attestation: verify the attestation chain and refuse to
               enroll unless the key is attested with touch ALWAYS and a PIN.
               Without --attestation-root the chain is anchored at the card's own
               F9 intermediate, which is a self-consistency check only — supply
-              Yubico's PIV Root CA to actually prove genuine hardware.
+              Yubico's PIV Root CA to actually prove genuine hardware. Both
+              options REPEAT. Firmware >= 5.7 keys chain through an off-card
+              intermediate, so they need --attestation-intermediate as well;
+              pinning the card's own F9 certificate is refused.
           immurok challenge  --key-id ID --action STRING [--ttl SECONDS] [--store DIR]
               Issue a challenge for a pending action. Prints challenge id + message hex.
           immurok sign       (--challenge-id UUID | --message HEX) [--key-id ID] [--piv]
@@ -74,7 +78,8 @@ struct Immurok {
               check passes. --piv signs on real hardware (expect 3 touches).
           immurok piv-info   [--slot 9a|9c (default 9c)]
               Probe for a YubiKey and print the PIV public key. REQUIRES HARDWARE.
-          immurok attest     [--slot 9a|9c (default 9c)] [--attestation-root PEM|DER]
+          immurok attest     [--slot 9a|9c (default 9c)] [--attestation-root PEM|DER]...
+                             [--attestation-intermediate PEM|DER]...
               Print what the card attests about the slot key — serial, firmware,
               and the PIN/touch policies it was GENERATED with — and check the
               attestation chain. REQUIRES HARDWARE.
@@ -120,13 +125,28 @@ struct Immurok {
             
             // Check for required options that were given without values
             let requiredOptions: Set<String> = [
-                "attestation-root", "key-id", "slot", "store", "challenge-id",
-                "signature", "message", "public-key", "pem", "action", "ttl"
+                "attestation-root", "attestation-intermediate", "key-id", "slot",
+                "store", "challenge-id", "signature", "message", "public-key",
+                "pem", "action", "ttl"
             ]
             
             let missingValues = flags.intersection(requiredOptions)
             if !missingValues.isEmpty {
                 throw CLIError("option(s) \(missingValues.joined(separator: ", ")) require a value")
+            }
+
+            // The mirror of the check above, and just as load-bearing: a
+            // BOOLEAN followed by a bare token absorbs it as a value, the flag
+            // test goes false, and the switch it controls silently turns OFF.
+            // `--require-attestation /path/to/root.pem` (a forgotten
+            // --attestation-root) would enroll with NO attestation, exit 0.
+            let booleanOptions: Set<String> = ["require-attestation", "piv"]
+            let swallowed = booleanOptions.intersection(values.keys).sorted()
+            if !swallowed.isEmpty {
+                throw CLIError(
+                    "--\(swallowed.joined(separator: ", --")) takes no value but was given one. "
+                    + "Did you omit an option name before it, e.g. --attestation-root?"
+                )
             }
         }
 
@@ -135,15 +155,6 @@ struct Immurok {
             return v
         }
         
-        func multiRequire(_ name: String) throws -> [String] {
-            if let singleValue = values[name] {
-                return [singleValue]
-            } else if let multipleValues = multiValues[name] {
-                return multipleValues
-            } else {
-                throw CLIError("missing --\(name)")
-            }
-        }
     }
 
     struct CLIError: Error, CustomStringConvertible {
@@ -291,9 +302,6 @@ struct Immurok {
         if let rootPaths = opts.multiValues["attestation-root"] {
             let roots = try rootPaths.map { try loadCertificateDER(atPath: $0) }
             anchor = .pinnedRoot(roots)
-        } else if let rootPath = opts.values["attestation-root"] {
-            // Backwards compatibility for single --attestation-root
-            anchor = .pinnedRoot([try loadCertificateDER(atPath: rootPath)])
         } else {
             fputs("""
                 warning: --require-attestation without --attestation-root anchors the chain at the \
@@ -308,7 +316,8 @@ struct Immurok {
         try PIVAttestation.verifyChain(
             attestationDER: leaf,
             intermediateDER: intermediate,
-            anchor: anchor
+            anchor: anchor,
+            extraIntermediates: try extraIntermediates(opts)
         )
         let attestation = try PIVAttestation.parse(certificateDER: leaf)
         try attestation.requireTouchAlways()
@@ -316,9 +325,24 @@ struct Immurok {
         return (attestation, anchor)
     }
 
+    /// Operator-supplied intermediates. Current YubiKeys (firmware >= 5.7)
+    /// chain through an off-card intermediate, so a genuine Yubico root
+    /// cannot verify them without this.
+    static func extraIntermediates(_ opts: Options) throws -> [Data] {
+        try (opts.multiValues["attestation-intermediate"] ?? []).map {
+            try loadCertificateDER(atPath: $0)
+        }
+    }
+
     /// Reads a certificate from disk, accepting PEM or raw DER.
     static func loadCertificateDER(atPath path: String) throws -> Data {
-        let raw = try Data(contentsOf: URL(fileURLWithPath: path))
+        let raw: Data
+        do {
+            raw = try Data(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            // Otherwise a missing file surfaces as a raw NSError dump.
+            throw CLIError("could not read certificate at \(path): \(error.localizedDescription)")
+        }
         guard let text = String(data: raw, encoding: .utf8),
               text.contains("-----BEGIN CERTIFICATE-----") else {
             return raw  // already DER
@@ -339,38 +363,27 @@ struct Immurok {
         defer { card.end() }
         let (leaf, intermediate) = try await card.attestationBundle(slot: slot)
 
-        if let rootPaths = opts.multiValues["attestation-root"] {
-            let roots = try rootPaths.map { try loadCertificateDER(atPath: $0) }
-            try PIVAttestation.verifyChain(
-                attestationDER: leaf,
-                intermediateDER: intermediate,
-                anchor: .pinnedRoot(roots)
-            )
-            let attestation = try PIVAttestation.parse(certificateDER: leaf)
-            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
-            print("public key (X9.63): \(hex(attestation.publicKey))")
-            print("chain: VERIFIED against pinned root(s)")
-        } else if let rootPath = opts.values["attestation-root"] {
-            try PIVAttestation.verifyChain(
-                attestationDER: leaf,
-                intermediateDER: intermediate,
-                anchor: .pinnedRoot([try loadCertificateDER(atPath: rootPath)])
-            )
-            let attestation = try PIVAttestation.parse(certificateDER: leaf)
-            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
-            print("public key (X9.63): \(hex(attestation.publicKey))")
-            print("chain: VERIFIED against pinned root \(rootPath)")
-        } else {
-            try PIVAttestation.verifyChain(
-                attestationDER: leaf,
-                intermediateDER: intermediate,
-                anchor: .cardSuppliedIntermediate
-            )
-            let attestation = try PIVAttestation.parse(certificateDER: leaf)
-            print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
-            print("public key (X9.63): \(hex(attestation.publicKey))")
+        let rootPaths = opts.multiValues["attestation-root"] ?? []
+        let anchor: PIVAttestation.Anchor = rootPaths.isEmpty
+            ? .cardSuppliedIntermediate
+            : .pinnedRoot(try rootPaths.map { try loadCertificateDER(atPath: $0) })
+
+        // Verify BEFORE printing anything the certificate claims: a rejected
+        // chain must not put its serial or public key on stdout.
+        try PIVAttestation.verifyChain(
+            attestationDER: leaf,
+            intermediateDER: intermediate,
+            anchor: anchor,
+            extraIntermediates: try extraIntermediates(opts)
+        )
+        let attestation = try PIVAttestation.parse(certificateDER: leaf)
+        print("slot \(String(format: "%02X", slot)): \(attestation.summary)")
+        print("public key (X9.63): \(hex(attestation.publicKey))")
+        if rootPaths.isEmpty {
             print("chain: consistent with the card's own F9 intermediate")
             print("       (self-consistency only — pass --attestation-root for real proof)")
+        } else {
+            print("chain: VERIFIED against pinned root(s): \(rootPaths.joined(separator: ", "))")
         }
     }
 
@@ -378,7 +391,19 @@ struct Immurok {
         let opts = try Options(args)
         let keyId = try opts.require("key-id")
         let action = try opts.require("action")
-        let ttl = opts.values["ttl"].flatMap(TimeInterval.init) ?? 30
+        let ttl: TimeInterval
+        if let raw = opts.values["ttl"] {
+            // `.flatMap(TimeInterval.init) ?? 30` conflated "absent" with
+            // "unparseable", so --ttl banana silently issued a 30s challenge,
+            // and a negative value tripped a precondition inside
+            // ConfirmationHost instead of erroring here.
+            guard let parsed = TimeInterval(raw), parsed > 0 else {
+                throw CLIError("--ttl must be a positive number of seconds, got '\(raw)'")
+            }
+            ttl = parsed
+        } else {
+            ttl = 30
+        }
         let host = try loadHost(opts, ttl: ttl)
         let ch = try host.issueChallenge(keyId: keyId, action: action)
         try saveHost(host, opts)

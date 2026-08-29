@@ -117,7 +117,10 @@ with PIN policy `once` and touch policy `always`.
 - `enroll-piv` enrolls from the card and the enrollment persists.
 - The attestation certificate verifies under the card's own F9
   intermediate (`CN=Yubico PIV Attestation`), itself issued by
-  `CN=Yubico PIV Root CA Serial 263751`. Its Yubico extensions decode to
+  `CN=Yubico PIV Root CA Serial 263751`. (That is the firmware 5.4.3 key.
+  A firmware 5.8.0 key chains through `CN=Yubico PIV Attestation B2 1`
+  instead — a different PKI generation, which is why roots and
+  intermediates are both repeatable.) Its Yubico extensions decode to
   firmware 5.4.3, serial 24936835, and PIN `once` / touch `always` — so
   the touch guarantee is *attested by the card*, not merely reported by
   `ykman`.
@@ -142,7 +145,9 @@ same session; touch does not substitute for it.
 > required, all *before* the key is recorded. Without
 > `--attestation-root` it anchors at the F9 intermediate the card itself
 > supplied, which is self-consistency only and warns as much; pass
-> Yubico's PIV Root CA to make it proof of genuine hardware. See
+> Yubico's PIV Root CA to make it proof of genuine hardware — but note
+> that firmware >= 5.7 keys chain through an off-card intermediate, so
+> they also need `--attestation-intermediate`; both options repeat. See
 > SECURITY.md.
 
 With a YubiKey 5 plugged in:
